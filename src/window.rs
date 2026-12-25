@@ -537,4 +537,76 @@ impl App {
         }
         self.refresh_rows(false);
     }
+
+    fn save_keys(&mut self, keys: Keymap) -> Result<(), String> {
+        let prior = self.hotkey;
+        let next = if let Some(active) = prior.filter(|(_, chord)| *chord == keys.open) {
+            active
+        } else {
+            let id = if prior.is_some_and(|(id, _)| id == HOTKEY) {
+                HOTKEY + 1
+            } else {
+                HOTKEY
+            };
+            if !keys.open.register(self.window, id) {
+                return Err(format!(
+                    "Windows could not register {}. Try a different shortcut.",
+                    keys.open
+                ));
+            }
+            (id, keys.open)
+        };
+        if let Err(error) = self.settings.save_shortcuts(keys) {
+            if Some(next) != prior {
+                unsafe { UnregisterHotKey(self.window, next.0) };
+            }
+            return Err(format!("Could not save shortcuts: {error}"));
+        }
+        if let Some((old, _)) = prior
+            && old != next.0
+        {
+            unsafe { UnregisterHotKey(self.window, old) };
+        }
+        self.hotkey = Some(next);
+        self.settings.keys = keys;
+        self.tray_icon(if self.tray { NIM_MODIFY } else { NIM_ADD });
+        self.status();
+        Ok(())
+    }
+
+    fn status(&self) {
+        let snapshot = self.index.snapshot();
+        let count = unsafe { SendMessageW(self.ui.list, LB_GETSELCOUNT, 0, 0) };
+        unsafe {
+            for control in [self.ui.use_file, self.ui.copy_path, self.ui.open_folder] {
+                EnableWindow(control, (count > 0) as i32);
+            }
+        }
+        let status = if !snapshot.ready {
+            "Scanning your folders…".into()
+        } else if self.rows.is_empty() {
+            if self.filter != Category::All {
+                "No matching files in this filter.".into()
+            } else if platform::window_text(self.ui.search).is_empty() {
+                "No recent files. Add a folder or refresh from Folders.".into()
+            } else {
+                "No files match that search.".into()
+            }
+        } else {
+            let choose = self.settings.keys.choose;
+            let watching = if snapshot.watching == 0 {
+                "  ·  Use Folders to refresh"
+            } else {
+                ""
+            };
+            if count > 1 {
+                format!("{count} files selected  ·  {choose} to use{watching}")
+            } else {
+                format!("{choose} to use  ·  Ctrl+click to select more{watching}")
+            }
+        };
+        if platform::window_text(self.ui.status) != status {
+            set_text(self.ui.status, &status)
+        }
+    }
 }
