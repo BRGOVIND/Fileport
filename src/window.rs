@@ -609,4 +609,87 @@ impl App {
             set_text(self.ui.status, &status)
         }
     }
+
+    fn selected(&self) -> Vec<usize> {
+        let mut selected = [0i32; 80];
+        let count = unsafe {
+            SendMessageW(
+                self.ui.list,
+                LB_GETSELITEMS,
+                selected.len(),
+                selected.as_mut_ptr() as isize,
+            )
+        };
+        selected[..count.max(0) as usize]
+            .iter()
+            .map(|&index| index as usize)
+            .collect()
+    }
+
+    fn pick(&mut self, action: u16) {
+        let action = i32::from(action);
+        let rows = self.selected();
+        let selection: Vec<_> = rows
+            .iter()
+            .filter_map(|&index| self.rows.get(index))
+            .collect();
+        if selection.is_empty() {
+            return;
+        }
+        let paths: Vec<_> = selection.iter().map(|entry| entry.path.as_path()).collect();
+        let filled = action == USE_FILE
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|dialog| dialog.fill(&paths));
+        if filled {
+            unsafe { ShowWindow(self.window, SW_HIDE) };
+            return;
+        }
+        let fallback = action == USE_FILE && self.target.is_some();
+        let as_paths = action == COPY_PATH || fallback;
+        if platform::copy(self.window, &paths, as_paths) {
+            let noun = if as_paths { "path" } else { "file" };
+            let confirmation = format!(
+                "Copied {} {noun}{}",
+                paths.len(),
+                if paths.len() == 1 { "" } else { "s" }
+            );
+            set_text(
+                self.ui.status,
+                if fallback {
+                    "Path copied. Paste it into the filename field."
+                } else if action == COPY_PATH {
+                    "Path copied."
+                } else {
+                    "Copied. Press Ctrl+V to paste."
+                },
+            );
+            if !fallback {
+                unsafe { ShowWindow(self.window, SW_HIDE) };
+            }
+            self.notice.show(self.window, &confirmation);
+        } else {
+            set_text(self.ui.status, "The clipboard was busy. Try again.");
+        }
+    }
+
+    fn reveal_folder(&self) {
+        let selected = self.selected();
+        let caret = unsafe { SendMessageW(self.ui.list, LB_GETCARETINDEX, 0, 0) } as usize;
+        let index = selected
+            .iter()
+            .find(|&&index| index == caret)
+            .or_else(|| selected.first());
+        let Some(file) = index.and_then(|index| self.rows.get(*index)) else {
+            return;
+        };
+        if platform::open_folder(&file.path) {
+            unsafe {
+                ShowWindow(self.window, SW_HIDE);
+            }
+        } else {
+            set_text(self.ui.status, "Could not open this file's folder.");
+        }
+    }
 }
