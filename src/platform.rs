@@ -483,3 +483,50 @@ pub fn copy(owner: HWND, paths: &[&Path], as_paths: bool) -> bool {
         false
     }
 }
+
+pub fn open_folder(file: &Path) -> bool {
+    let Some(folder) = file.parent() else {
+        return false;
+    };
+    let verb = wide("open");
+    let path = wide(folder);
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            path.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
+    }
+}
+
+pub fn timestamp(time: SystemTime) -> String {
+    let seconds = time
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let ticks = (seconds + 11_644_473_600).saturating_mul(10_000_000);
+    let utc = windows_sys::Win32::Foundation::FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    unsafe {
+        use windows_sys::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime,
+        };
+        let mut calendar: SYSTEMTIME = zeroed();
+        let mut local: SYSTEMTIME = zeroed();
+        if FileTimeToSystemTime(&utc, &mut calendar) == 0
+            || SystemTimeToTzSpecificLocalTime(null(), &calendar, &mut local) == 0
+        {
+            return String::new();
+        }
+        format!(
+            "{:02}/{:02}  {:02}:{:02}",
+            local.wMonth, local.wDay, local.wHour, local.wMinute
+        )
+    }
+}
