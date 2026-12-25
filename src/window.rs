@@ -904,3 +904,202 @@ impl App {
         }
     }
 }
+
+fn child(parent: HWND, class: &str, name: &str, id: i32, flags: u32, extra: u32) -> HWND {
+    unsafe {
+        CreateWindowExW(
+            extra,
+            wide(class).as_ptr(),
+            wide(name).as_ptr(),
+            WS_CHILD | WS_VISIBLE | flags,
+            0,
+            0,
+            0,
+            0,
+            parent,
+            id as usize as HMENU,
+            GetModuleHandleW(null()),
+            null(),
+        )
+    }
+}
+
+fn text(dc: HDC, value: &str, rect: RECT, font: HFONT, color: u32, flags: u32) {
+    text_wide(dc, &wide(value), rect, font, color, flags);
+}
+
+fn text_wide(dc: HDC, value: &[u16], mut rect: RECT, font: HFONT, color: u32, flags: u32) {
+    unsafe {
+        let old = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, color);
+        DrawTextW(
+            dc,
+            value.as_ptr() as *mut u16,
+            -1,
+            &mut rect,
+            flags | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(dc, old);
+    }
+}
+
+fn set_text(hwnd: HWND, value: impl AsRef<OsStr>) {
+    unsafe { SetWindowTextW(hwnd, wide(value).as_ptr()) };
+}
+
+fn header_hint(hwnd: HWND, hint: &'static str) {
+    if let Some(mut paint) = PAINT.get() {
+        if paint.hint == hint {
+            return;
+        }
+        paint.hint = hint;
+        PAINT.set(Some(paint));
+        let mut area = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut area) };
+        area.bottom = (62 * paint.dpi as i32 + 48) / 96;
+        unsafe { InvalidateRect(hwnd, &area, 0) };
+    }
+}
+
+fn paint_picker(hwnd: HWND, dc: HDC) {
+    let mut area = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut area) };
+    let Some(paint) = PAINT.get() else {
+        fill(dc, area, MIDNIGHT);
+        return;
+    };
+    let px = |value| (value * paint.dpi as i32 + 48) / 96;
+    unsafe {
+        FillRect(dc, &area, paint.background);
+        DrawIconEx(
+            dc,
+            px(22),
+            px(12),
+            paint.logo,
+            px(38),
+            px(38),
+            0,
+            null_mut(),
+            DI_NORMAL,
+        );
+    }
+    let right = area.right - px(22);
+    text(
+        dc,
+        "Fileport",
+        RECT {
+            left: px(71),
+            top: px(2),
+            right,
+            bottom: px(36),
+        },
+        paint.heading,
+        MIST,
+        DT_VCENTER,
+    );
+    text(
+        dc,
+        paint.hint,
+        RECT {
+            left: px(72),
+            top: px(34),
+            right,
+            bottom: px(54),
+        },
+        paint.font,
+        MUTED,
+        DT_VCENTER,
+    );
+    fill(
+        dc,
+        RECT {
+            left: px(22),
+            top: px(60),
+            right,
+            bottom: px(61),
+        },
+        EDGE,
+    );
+}
+
+fn draw_quiet_button(item: &DRAWITEMSTRUCT, label: &str, active: bool, ui: &Ui) {
+    let mut rect = item.rcItem;
+    let pressed = item.itemState & ODS_SELECTED != 0;
+    fill(item.hDC, rect, if pressed { SURFACE } else { MIDNIGHT });
+    text(
+        item.hDC,
+        label,
+        rect,
+        ui.font,
+        if active || pressed { MIST } else { MUTED },
+        DT_CENTER | DT_VCENTER,
+    );
+    if active {
+        let inset = ui.px(8);
+        let bottom = rect.bottom - ui.px(2);
+        fill(
+            item.hDC,
+            RECT {
+                left: rect.left + inset,
+                right: rect.right - inset,
+                top: bottom - ui.px(2),
+                bottom,
+            },
+            ACCENT,
+        );
+    }
+    if item.itemState & ODS_FOCUS != 0 {
+        unsafe {
+            InflateRect(&mut rect, -ui.px(2), -ui.px(2));
+            DrawFocusRect(item.hDC, &rect);
+        }
+    }
+}
+
+fn preview_key(entry: &Entry) -> Key {
+    Key {
+        path: entry.path.clone(),
+        modified: entry.modified,
+    }
+}
+
+fn append(menu: HMENU, id: u16, title: &str) {
+    unsafe { AppendMenuW(menu, MF_STRING, id as usize, wide(title).as_ptr()) };
+}
+
+fn last_error(action: &str) -> String {
+    format!(
+        "Fileport failed while {action}.\n\n{}",
+        std::io::Error::last_os_error()
+    )
+}
+
+fn with_app<T>(callback: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|app| {
+        app.try_borrow_mut()
+            .ok()
+            .and_then(|mut state| state.as_mut().map(callback))
+    })
+}
+
+fn dpi_and_size(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
+    with_app(|app| {
+        if message == WM_DPICHANGED {
+            app.ui.scale(wparam as u16 as u32);
+            let bounds = unsafe { *(lparam as *const RECT) };
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    bounds.left,
+                    bounds.top,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
+        app.ui.layout(hwnd);
+    });
+}
