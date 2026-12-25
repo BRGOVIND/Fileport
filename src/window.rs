@@ -806,4 +806,101 @@ impl App {
             unsafe { DrawFocusRect(dc, &rect) };
         }
     }
+
+    fn tray_icon(&mut self, action: u32) {
+        let mut icon = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.window,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: TRAY,
+            hIcon: brand::icon(16),
+            ..unsafe { zeroed() }
+        };
+        let tip = wide(format!(
+            "Fileport ({})",
+            self.hotkey.map_or_else(
+                || "open from the tray".into(),
+                |(_, chord)| chord.to_string()
+            )
+        ));
+        icon.szTip[..tip.len()].copy_from_slice(&tip);
+        let ok = unsafe { Shell_NotifyIconW(action, &icon) } != 0;
+        if action != NIM_MODIFY {
+            self.tray = action != NIM_DELETE && ok;
+        }
+    }
+
+    fn menu(&mut self, from_tray: bool) -> u16 {
+        unsafe {
+            let menu = CreatePopupMenu();
+            let mut anchor = RECT::default();
+            let mut point = POINT::default();
+            if from_tray {
+                append(menu, MENU_SHOW, "Open Fileport");
+                append(menu, MENU_SETTINGS, "Settings");
+                GetCursorPos(&mut point);
+            } else {
+                GetWindowRect(self.ui.folders, &mut anchor);
+                point = POINT {
+                    x: anchor.left,
+                    y: anchor.top,
+                };
+            }
+            append(menu, MENU_ADD, "Add a folder…");
+            append(menu, MENU_REFRESH, "Refresh files");
+            let remove = CreatePopupMenu();
+            for (i, path) in self.settings.roots.iter().enumerate() {
+                append(
+                    remove,
+                    MENU_REMOVE + i as u16,
+                    &path.to_string_lossy().replace('&', "&&"),
+                );
+            }
+            AppendMenuW(
+                menu,
+                MF_POPUP
+                    | if self.settings.roots.is_empty() {
+                        MF_GRAYED
+                    } else {
+                        0
+                    },
+                remove as usize,
+                wide("Remove a folder").as_ptr(),
+            );
+            append(menu, MENU_DEFAULTS, "Restore default folders");
+            if from_tray {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                append(menu, MENU_EXIT, "Quit");
+            }
+            SetForegroundWindow(self.window);
+            let result = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+                point.x,
+                point.y,
+                0,
+                self.window,
+                null(),
+            );
+            DestroyMenu(menu);
+            PostMessageW(self.window, INDEX_READY, 0, 0);
+            result as u16
+        }
+    }
+
+    fn apply_folders(&mut self, roots: Vec<PathBuf>) {
+        if let Err(error) = self.settings.save(&roots) {
+            platform::message("Fileport folder settings", &error.to_string());
+            return;
+        }
+        if self.index.set_roots(roots.clone()) {
+            self.settings.roots = roots;
+            set_text(self.ui.status, "Updating your watched folders…");
+        } else {
+            set_text(self.ui.status, "The index is busy. Refresh to retry.");
+            // Keep disk and the running index in agreement if the queue was full.
+            let _ = self.settings.save(&self.settings.roots);
+        }
+    }
 }
