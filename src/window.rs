@@ -1404,3 +1404,165 @@ fn handle_keys(hwnd: HWND, message: &MSG) -> bool {
     })
     .unwrap_or(false)
 }
+
+fn arguments() -> Result<(bool, Vec<PathBuf>), String> {
+    let mut start_hidden = false;
+    let mut folders = Vec::new();
+    let mut args = std::env::args_os().skip(1);
+    while let Some(argument) = args.next() {
+        if argument == "--tray" {
+            start_hidden = true;
+        } else if argument == "--folder" {
+            let path = PathBuf::from(args.next().ok_or("--folder needs a directory path.")?);
+            let path = std::path::absolute(&path).map_err(|error| error.to_string())?;
+            if !Path::is_dir(&path) {
+                return Err(format!("Folder is unavailable: {}", path.display()));
+            }
+            folders.push(path);
+        } else {
+            return Err("Supported options are --tray and --folder <path>.".into());
+        }
+    }
+    Ok((start_hidden, folders))
+}
+
+pub fn run() -> Result<(), String> {
+    let (tray_only, roots) = arguments()?;
+    let session = if roots.is_empty() {
+        "Local\\Fileport.Desktop"
+    } else {
+        "Local\\Fileport.FolderSession"
+    };
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mutex = CreateMutexW(null(), 0, wide(session).as_ptr());
+        let already_open = GetLastError() == ERROR_ALREADY_EXISTS;
+        if mutex.is_null() {
+            return Err(last_error("starting the app"));
+        }
+        if already_open {
+            let active = FindWindowW(wide(CLASS).as_ptr(), null());
+            if !active.is_null() && !tray_only {
+                PostMessageW(active, SHOW, 0, 0);
+            }
+            CloseHandle(mutex);
+            return Ok(());
+        }
+        let com = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        let result = run_instance(tray_only, Settings::load(roots));
+        if com >= 0 {
+            CoUninitialize()
+        }
+        CloseHandle(mutex);
+        result
+    }
+}
+
+fn run_instance(tray_only: bool, settings: Settings) -> Result<(), String> {
+    unsafe {
+        let class = wide(CLASS);
+        let instance = GetModuleHandleW(null());
+        let registration = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hIcon: brand::icon(32),
+            ..zeroed()
+        };
+        if RegisterClassW(&registration) == 0 {
+            return Err(last_error("registering the picker"));
+        }
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            class.as_ptr(),
+            wide("Fileport").as_ptr(),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            646,
+            621,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if window.is_null() {
+            return Err(last_error("opening the picker"));
+        }
+        let target = window as usize;
+        let index = Index::start(settings.roots.clone(), move || {
+            PostMessageW(target as HWND, INDEX_READY, 0, 0);
+        })
+        .map_err(|error| format!("Could not start the file index: {error}"))?;
+        let _typeface = brand::Typeface::load();
+        brand::window(window);
+        let ui = Ui::new(window)?;
+        let hotkey = [
+            settings.keys.open,
+            Chord::new(MOD_CONTROL | MOD_ALT, VK_SPACE),
+        ]
+        .into_iter()
+        .find(|chord| chord.register(window, HOTKEY))
+        .map(|chord| (HOTKEY, chord));
+        let app = App {
+            window,
+            ui,
+            index,
+            preview: None,
+            notice: Notice::default(),
+            rows: Vec::new(),
+            thumbnails: VecDeque::new(),
+            target: None,
+            settings,
+            tray: false,
+            hotkey,
+            filter: Category::All,
+            row_cache: None,
+            row_details: Vec::new(),
+            taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+        };
+        APP.with(|state| *state.borrow_mut() = Some(app));
+        let tray = with_app(|app| {
+            app.tray_icon(NIM_ADD);
+            app.tray
+        })
+        .unwrap_or(false);
+        if !tray_only || !tray || hotkey.is_none() {
+            with_app(|app| {
+                app.show(false);
+                if hotkey.is_none() {
+                    header_hint(
+                        app.window,
+                        "Shortcut unavailable. Choose a new one in Settings.",
+                    );
+                }
+            });
+        }
+
+        let mut message = MSG::default();
+        let result = loop {
+            match GetMessageW(&mut message, null_mut(), 0, 0) {
+                0 => break Ok(()),
+                -1 => break Err(last_error("reading window messages")),
+                _ if handle_keys(window, &message) => {}
+                _ if IsWindowVisible(window) != 0 && IsDialogMessageW(window, &message) != 0 => {}
+                _ => {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                    if message.message == WM_MOUSEWHEEL {
+                        with_app(|app| {
+                            if message.hwnd == app.ui.list {
+                                app.request_previews();
+                            }
+                        });
+                    }
+                }
+            }
+        };
+        APP.with(|state| {
+            state.borrow_mut().take();
+        });
+        result
+    }
+}
