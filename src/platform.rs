@@ -295,3 +295,132 @@ fn action_label(dialog: HWND) -> String {
         .replace('&', "")
         .to_lowercase()
 }
+
+pub struct Dialog {
+    pub window: HWND,
+    pub filters: Vec<String>,
+    pid: u32,
+}
+
+impl Dialog {
+    pub fn detect(window: HWND) -> Option<Self> {
+        let controls = controls(window)?;
+        if action_label(window).starts_with("save")
+            || window_text(window).to_lowercase().starts_with("save")
+        {
+            return None;
+        }
+        let mut filters = Vec::new();
+        if !controls.types.is_null() {
+            let mut text = [0; 512];
+            let count = send(
+                controls.types,
+                WM_GETTEXT,
+                text.len(),
+                text.as_mut_ptr() as isize,
+            )
+            .unwrap_or(0);
+            filters = extensions(&String::from_utf16_lossy(&text[..count.min(text.len())]));
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        (pid != 0).then_some(Self {
+            window,
+            filters,
+            pid,
+        })
+    }
+
+    pub fn fill(&self, paths: &[&Path]) -> bool {
+        let mut pid = 0;
+        let valid =
+            unsafe { GetWindowThreadProcessId(self.window, &mut pid) } != 0 && pid == self.pid;
+        if !valid || action_label(self.window).starts_with("save") {
+            return false;
+        }
+        let Some(controls) = controls(self.window) else {
+            return false;
+        };
+        let Some(value) = dialog_value(paths) else {
+            return false;
+        };
+        unsafe { SetForegroundWindow(self.window) };
+        let _ = send(self.window, WM_NEXTDLGCTL, controls.name as usize, 1);
+        if send(controls.name, WM_SETTEXT, 0, value.as_ptr() as isize).unwrap_or(0) == 0 {
+            return false;
+        }
+        let mut readback = vec![0; value.len()];
+        let verified = send(
+            controls.name,
+            WM_GETTEXT,
+            readback.len(),
+            readback.as_mut_ptr() as isize,
+        );
+        let _ = send(
+            controls.name,
+            EM_SETSEL,
+            value.len() - 1,
+            (value.len() - 1) as isize,
+        );
+        verified == Some(value.len() - 1) && readback == value
+    }
+}
+
+fn dialog_value(paths: &[&Path]) -> Option<Vec<u16>> {
+    let mut characters = Vec::new();
+    let multiple = paths.len() > 1;
+    for path in paths {
+        if !path.is_absolute() {
+            return None;
+        }
+        if multiple {
+            if !characters.is_empty() {
+                characters.push(b' ' as u16)
+            }
+            characters.push(b'"' as u16);
+        }
+        characters.extend(path.as_os_str().encode_wide());
+        if multiple {
+            characters.push(b'"' as u16)
+        }
+    }
+    if characters.is_empty() || characters.len() >= 30_000 || characters.contains(&0) {
+        return None;
+    }
+    characters.push(0);
+    Some(characters)
+}
+
+fn extensions(label: &str) -> Vec<String> {
+    let label = label.to_lowercase();
+    if label.contains("*.*") || label.contains("all files") {
+        return Vec::new();
+    }
+    let types: Vec<String> = label
+        .split("*.")
+        .skip(1)
+        .map(|tail| {
+            tail.chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect::<String>()
+        })
+        .filter(|extension| !extension.is_empty())
+        .collect();
+    if !types.is_empty() {
+        return types;
+    }
+    let hints: &[&str] = if label.contains("image") || label.contains("picture") {
+        &[
+            "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "svg",
+        ]
+    } else if label.contains("pdf") {
+        &["pdf"]
+    } else if label.contains("video") {
+        &["mp4", "mov", "webm", "mkv", "avi"]
+    } else if label.contains("audio") {
+        &["mp3", "wav", "m4a", "ogg", "flac"]
+    } else {
+        &[]
+    };
+    hints.iter().map(|value| (*value).into()).collect()
+}
