@@ -1,0 +1,201 @@
+use crate::keys::Keymap;
+use std::{
+    ffi::{OsStr, OsString},
+    fs, io,
+    mem::{size_of, zeroed},
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, SYSTEMTIME},
+    Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
+    System::{
+        Com::CoTaskMemFree,
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        Ole::{CF_HDROP, CF_UNICODETEXT},
+    },
+    UI::{
+        Controls::EM_SETSEL,
+        Shell::{
+            BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, DROPFILES, FOLDERID_Desktop,
+            FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Screenshots, KF_FLAG_DONT_VERIFY,
+            SHBrowseForFolderW, SHGetKnownFolderPath, SHGetPathFromIDListEx,
+        },
+        WindowsAndMessaging::*,
+    },
+};
+
+const FILE_NAME_COMBO: i32 = 1148;
+const FILE_NAME_EDIT: i32 = 1152;
+const FILE_TYPES_COMBO: i32 = 1136;
+const MAX_ROOTS: usize = 12;
+
+pub fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
+    value.as_ref().encode_wide().chain([0]).collect()
+}
+
+pub fn message(title: &str, message: &str) {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(message).as_ptr(),
+            wide(title).as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        )
+    };
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    let mut data = null_mut();
+    unsafe {
+        if SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut data) < 0
+            || data.is_null()
+        {
+            return None;
+        }
+        let mut len = 0;
+        while *data.add(len) != 0 {
+            len += 1;
+        }
+        let path = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(data, len)));
+        CoTaskMemFree(data.cast());
+        Some(path)
+    }
+}
+
+pub struct Settings {
+    pub roots: Vec<PathBuf>,
+    pub keys: Keymap,
+    folder_file: Option<PathBuf>,
+    shortcut_file: Option<PathBuf>,
+}
+
+impl Settings {
+    pub fn load(override_roots: Vec<PathBuf>) -> Self {
+        let local = known_folder(&FOLDERID_LocalAppData);
+        let profile = std::env::var_os("FILEPORT_PROFILE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let settings_dir = profile
+            .clone()
+            .or_else(|| local.as_ref().map(|dir| dir.join("Fileport")));
+        let persistent = override_roots.is_empty() || profile.is_some();
+        let folder_file = settings_dir
+            .as_ref()
+            .filter(|_| persistent)
+            .map(|dir| dir.join("folders.txt"));
+        let shortcut_file = settings_dir
+            .as_ref()
+            .filter(|_| persistent)
+            .map(|dir| dir.join("shortcuts.txt"));
+        let saved_roots = folder_file
+            .as_ref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .or_else(|| {
+                if profile.is_some() || !persistent {
+                    return None;
+                }
+                local.and_then(|dir| {
+                    fs::read_to_string(dir.join("Quick Attach").join("folders.txt")).ok()
+                })
+            })
+            .map(|contents| {
+                contents
+                    .lines()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .take(MAX_ROOTS)
+                    .collect()
+            })
+            .unwrap_or_else(default_roots);
+        let roots = if override_roots.is_empty() {
+            saved_roots
+        } else {
+            override_roots
+        };
+        let keys = shortcut_file
+            .as_ref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map_or_else(Keymap::default, |contents| Keymap::decode(&contents));
+        Self {
+            roots,
+            keys,
+            folder_file,
+            shortcut_file,
+        }
+    }
+
+    pub fn save(&self, roots: &[PathBuf]) -> io::Result<()> {
+        if roots.len() > MAX_ROOTS {
+            return Err(io::Error::other("Fileport can watch up to 12 folders."));
+        }
+        let contents = roots
+            .iter()
+            .map(|root| root.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        save_settings(self.folder_file.as_deref(), &contents)
+    }
+
+    pub fn save_shortcuts(&self, keys: Keymap) -> io::Result<()> {
+        save_settings(self.shortcut_file.as_deref(), &keys.encode())
+    }
+}
+
+fn save_settings(path: Option<&Path>, contents: &str) -> io::Result<()> {
+    if let Some(path) = path {
+        let directory = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing settings directory"))?;
+        fs::create_dir_all(directory)?;
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, contents)?;
+        if unsafe {
+            MoveFileExW(
+                wide(&tmp).as_ptr(),
+                wide(path).as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+pub fn default_roots() -> Vec<PathBuf> {
+    [FOLDERID_Downloads, FOLDERID_Screenshots, FOLDERID_Desktop]
+        .iter()
+        .filter_map(known_folder)
+        .collect()
+}
+
+pub fn choose_folder(owner: HWND) -> Option<PathBuf> {
+    let prompt = wide("Choose a folder to include in Fileport");
+    let info = BROWSEINFOW {
+        hwndOwner: owner,
+        lpszTitle: prompt.as_ptr(),
+        ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS,
+        ..unsafe { zeroed() }
+    };
+    unsafe {
+        let item = SHBrowseForFolderW(&info);
+        if item.is_null() {
+            return None;
+        }
+        let mut path = vec![0; 32_768];
+        let found = SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, 0) != 0;
+        CoTaskMemFree(item.cast());
+        if !found {
+            return None;
+        }
+        let length = path.iter().position(|character| *character == 0)?;
+        Some(PathBuf::from(OsString::from_wide(&path[..length])))
+    }
+}
