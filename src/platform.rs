@@ -199,3 +199,99 @@ pub fn choose_folder(owner: HWND) -> Option<PathBuf> {
         Some(PathBuf::from(OsString::from_wide(&path[..length])))
     }
 }
+
+#[derive(Default)]
+struct DialogControls {
+    shell: bool,
+    name: HWND,
+    types: HWND,
+    ambiguous: bool,
+}
+
+// Standard Windows file dialog controls. A custom picker falls back to copying.
+fn controls(dialog: HWND) -> Option<DialogControls> {
+    if dialog.is_null()
+        || !has_class(dialog, "#32770")
+        || unsafe { GetAncestor(dialog, GA_ROOT) } != dialog
+    {
+        return None;
+    }
+    let mut state = DialogControls::default();
+    unsafe {
+        EnumChildWindows(
+            dialog,
+            Some(inspect_child),
+            (&mut state as *mut DialogControls) as LPARAM,
+        )
+    };
+    (state.shell && !state.ambiguous && !state.name.is_null()).then_some(state)
+}
+
+unsafe extern "system" fn inspect_child(hwnd: HWND, context: LPARAM) -> i32 {
+    let state = unsafe { &mut *(context as *mut DialogControls) };
+    let id = unsafe { GetDlgCtrlID(hwnd) };
+    if has_class(hwnd, "SHELLDLL_DefView") || has_class(hwnd, "DirectUIHWND") {
+        state.shell = true;
+    }
+    if id == FILE_TYPES_COMBO && has_class(hwnd, "ComboBox") {
+        state.types = hwnd;
+    }
+    if has_class(hwnd, "Edit") && unsafe { IsWindowVisible(hwnd) } != 0 {
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let parent = unsafe { GetParent(hwnd) };
+        let outer = unsafe { GetParent(parent) };
+        let direct = parent == root && matches!(id, FILE_NAME_COMBO | FILE_NAME_EDIT);
+        let boxed = has_class(parent, "ComboBox")
+            && (unsafe { GetDlgCtrlID(parent) } == FILE_NAME_COMBO
+                || (has_class(outer, "ComboBoxEx32")
+                    && unsafe { GetDlgCtrlID(outer) } == FILE_NAME_COMBO)
+                || (id == 1001
+                    && has_class(outer, "FloatNotifySink")
+                    && has_class(unsafe { GetParent(outer) }, "DirectUIHWND")));
+        if direct || boxed {
+            state.ambiguous |= !state.name.is_null();
+            state.name = hwnd;
+        }
+    }
+    1
+}
+
+fn has_class(hwnd: HWND, expected: &str) -> bool {
+    let mut buffer = [0; 80];
+    let count = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    count > 0
+        && expected
+            .encode_utf16()
+            .eq(buffer[..count as usize].iter().copied())
+}
+
+fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> Option<usize> {
+    let mut result = 0;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            message,
+            wparam,
+            lparam,
+            SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            100,
+            &mut result,
+        )
+    };
+    (sent != 0).then_some(result)
+}
+
+pub fn window_text(hwnd: HWND) -> String {
+    let mut text = [0; 384];
+    let count = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+    String::from_utf16_lossy(&text[..count.max(0) as usize])
+}
+
+fn action_label(dialog: HWND) -> String {
+    let ok = unsafe { GetDlgItem(dialog, IDOK) };
+    let mut label = [0; 128];
+    let count = send(ok, WM_GETTEXT, label.len(), label.as_mut_ptr() as isize).unwrap_or(0);
+    String::from_utf16_lossy(&label[..count.min(label.len())])
+        .replace('&', "")
+        .to_lowercase()
+}
