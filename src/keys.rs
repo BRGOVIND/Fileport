@@ -173,3 +173,102 @@ impl fmt::Display for Chord {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+pub struct Keymap {
+    pub open: Chord,
+    pub choose: Chord,
+    pub copy_files: Chord,
+    pub copy_paths: Chord,
+    pub search: Chord,
+    pub close: Chord,
+    pub filter: Chord,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self {
+            open: Chord::new(MOD_CONTROL | MOD_ALT, b'F' as u16),
+            choose: Chord::new(0, VK_RETURN),
+            copy_files: Chord::new(MOD_CONTROL | MOD_SHIFT, b'C' as u16),
+            copy_paths: Chord::new(MOD_CONTROL, b'C' as u16),
+            search: Chord::new(MOD_CONTROL, b'L' as u16),
+            close: Chord::new(0, VK_ESCAPE),
+            filter: Chord::new(MOD_CONTROL, VK_TAB),
+        }
+    }
+}
+
+impl Keymap {
+    pub fn fields(self) -> [Chord; 7] {
+        [
+            self.open,
+            self.choose,
+            self.copy_files,
+            self.copy_paths,
+            self.search,
+            self.close,
+            self.filter,
+        ]
+    }
+
+    pub fn from_fields(fields: [&str; 7]) -> Result<Self, String> {
+        let mut parsed = Self::default().fields();
+        for (i, value) in fields.into_iter().enumerate() {
+            let chord: Chord = value
+                .parse()
+                .map_err(|why| format!("{}: {why}.", FIELD_LABELS[i]))?;
+            if i == 0 && chord.modifiers == 0 && !(VK_F1..=VK_F24).contains(&chord.key) {
+                return Err("Open Fileport needs a modifier or a function key.".into());
+            }
+            if i != 0
+                && (chord.modifiers & MOD_WIN != 0
+                    || (chord.modifiers == 0
+                        && !matches!(chord.key, VK_RETURN | VK_ESCAPE | VK_F1..=VK_F24)))
+            {
+                return Err(format!(
+                    "{}: use a modifier, Enter, Esc, or a function key.",
+                    FIELD_LABELS[i]
+                ));
+            }
+            if let Some(other) = parsed[..i].iter().position(|&other| other == chord) {
+                return Err(format!(
+                    "{chord} is already used by {}.",
+                    FIELD_LABELS[other]
+                ));
+            }
+            parsed[i] = chord;
+        }
+        let [open, choose, copy_files, copy_paths, search, close, filter] = parsed;
+        Ok(Self {
+            open,
+            choose,
+            copy_files,
+            copy_paths,
+            search,
+            close,
+            filter,
+        })
+    }
+
+    pub fn decode(contents: &str) -> Self {
+        let defaults = Self::default().fields().map(|value| value.to_string());
+        let mut fields = defaults.each_ref().map(String::as_str);
+        for line in contents.lines() {
+            if let Some((name, value)) = line.split_once('=')
+                && let Some(i) = FIELD_NAMES.iter().position(|field| *field == name)
+            {
+                fields[i] = value;
+            }
+        }
+        Self::from_fields(fields).unwrap_or_default()
+    }
+
+    pub fn encode(self) -> String {
+        FIELD_NAMES
+            .iter()
+            .zip(self.fields())
+            .map(|(name, value)| format!("{name}={value}\n"))
+            .collect()
+    }
+}
