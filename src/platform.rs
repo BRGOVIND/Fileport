@@ -424,3 +424,62 @@ fn extensions(label: &str) -> Vec<String> {
     };
     hints.iter().map(|value| (*value).into()).collect()
 }
+
+pub fn copy(owner: HWND, paths: &[&Path], as_paths: bool) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let header = if as_paths { 0 } else { size_of::<DROPFILES>() };
+    let separator: &[u16] = if as_paths { &[13, 10] } else { &[0] };
+    let text: Vec<u16> = paths
+        .iter()
+        .enumerate()
+        .flat_map(|(index, path)| {
+            let prefix = if index == 0 { &[][..] } else { separator };
+            prefix.iter().copied().chain(path.as_os_str().encode_wide())
+        })
+        .chain([0])
+        .chain((!as_paths).then_some(0))
+        .collect();
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, header + text.len() * size_of::<u16>());
+        if memory.is_null() {
+            return false;
+        }
+        let buffer = GlobalLock(memory);
+        if buffer.is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        if !as_paths {
+            buffer.cast::<DROPFILES>().write(DROPFILES {
+                pFiles: header as u32,
+                fWide: 1,
+                ..zeroed()
+            });
+        }
+        std::ptr::copy_nonoverlapping(
+            text.as_ptr(),
+            buffer.cast::<u8>().add(header).cast(),
+            text.len(),
+        );
+        GlobalUnlock(memory);
+        for attempt in 0..4 {
+            if OpenClipboard(owner) != 0 {
+                let kind = if as_paths { CF_UNICODETEXT } else { CF_HDROP };
+                let success =
+                    EmptyClipboard() != 0 && !SetClipboardData(kind as u32, memory).is_null();
+                CloseClipboard();
+                if !success {
+                    GlobalFree(memory);
+                }
+                return success;
+            }
+            if attempt < 3 {
+                thread::sleep(Duration::from_millis(8));
+            }
+        }
+        GlobalFree(memory);
+        false
+    }
+}
