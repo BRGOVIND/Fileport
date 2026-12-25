@@ -10,8 +10,6 @@
   · <a href="https://github.com/BRGOVIND/Fileport/issues">Issues and feedback</a>
 </p>
 
-<p align="center">Website coming soon</p>
-
 **The file you just made, one shortcut away.**
 
 I built Fileport for myself. I’d download a PDF, try to attach it seconds later, and still end up clicking through folders. Now I can bring up my recent files right inside that workflow.
@@ -47,3 +45,9 @@ The executable is at `target\release\fileport.exe`.
 I’m open to bug reports, ideas for updates, and pull requests. If something feels clunky, tell me what you were trying to do in a [GitHub issue](https://github.com/BRGOVIND/Fileport/issues).
 
 Inspired by [File Picker Teleport](https://github.com/sscoob/file-picker-teleport). [MIT license](LICENSE) · [Michroma font license](assets/Michroma-LICENSE.txt).
+
+## Watch Fileport in action
+
+[![Watch the Fileport demo showing the recent-file picker](assets/fileport-demo.jpg)](https://github.com/BRGOVIND/Fileport/releases/download/v0.2.3/Fileport-launch-v7.mp4)
+
+[Get the 29-second demo (MP4)](https://github.com/BRGOVIND/Fileport/releases/download/v0.2.3/Fileport-launch-v7.mp4)
