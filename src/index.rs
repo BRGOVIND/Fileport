@@ -481,3 +481,28 @@ fn trim(files: &mut Vec<Entry>) {
     files.dedup_by(|left, right| left.path == right.path);
     files.truncate(MAX_FILES);
 }
+
+pub fn results(
+    snapshot: &Snapshot,
+    query: &str,
+    allowed: &[String],
+    category: Category,
+    limit: usize,
+) -> Vec<Entry> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    let matches = snapshot.entries.iter().filter(|entry| {
+        category.matches(entry) && words.iter().all(|word| entry.search.contains(word))
+    });
+    if allowed.is_empty() {
+        return matches.take(limit).cloned().collect();
+    }
+    let preferred = |entry: &Entry| allowed.contains(&entry.extension);
+    matches
+        .clone()
+        .filter(|entry| preferred(entry))
+        .chain(matches.filter(|entry| !preferred(entry)))
+        .take(limit)
+        .cloned()
+        .collect()
+}
