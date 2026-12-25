@@ -272,3 +272,34 @@ impl Keymap {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_and_roundtrips_shortcuts() {
+        assert_eq!(
+            "alt + ctrl + Space".parse::<Chord>().unwrap().to_string(),
+            "Ctrl+Alt+Space"
+        );
+        let defaults = Keymap::default();
+        assert_eq!(
+            Keymap::decode(&defaults.encode()).fields(),
+            defaults.fields()
+        );
+        let mut sample = defaults.fields().map(|value| value.to_string());
+        sample[0] = "Ctrl+Alt+G".into();
+        assert_eq!(
+            Keymap::from_fields(sample.each_ref().map(String::as_str))
+                .unwrap()
+                .open
+                .key,
+            71
+        );
+        sample[1] = sample[0].clone();
+        assert!(Keymap::from_fields(sample.each_ref().map(String::as_str)).is_err());
+        sample[1] = "A".into();
+        assert!(Keymap::from_fields(sample.each_ref().map(String::as_str)).is_err());
+    }
+}
