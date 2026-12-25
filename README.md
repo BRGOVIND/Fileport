@@ -48,6 +48,6 @@ Inspired by [File Picker Teleport](https://github.com/sscoob/file-picker-telepor
 
 ## Watch Fileport in action
 
-[![Watch the Fileport demo showing the recent-file picker](assets/fileport-demo.jpg)](https://github.com/BRGOVIND/Fileport/releases/download/v0.2.3/Fileport-launch-v7.mp4)
 
-[Get the 29-second demo (MP4)](https://github.com/BRGOVIND/Fileport/releases/download/v0.2.3/Fileport-launch-v7.mp4)
+https://github.com/user-attachments/assets/c366fd8a-6f8b-498e-8c36-48470b7367d4
+
