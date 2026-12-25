@@ -438,4 +438,103 @@ impl App {
         }
         self.ui.layout(self.window);
     }
+
+    fn refresh_rows(&mut self, keep_selection: bool) {
+        let snapshot = self.index.snapshot();
+        let query = platform::window_text(self.ui.search);
+        let allowed = self
+            .target
+            .as_ref()
+            .map(|dialog| dialog.filters.as_slice())
+            .unwrap_or_default();
+        if self.row_cache.as_ref().is_some_and(|cache| {
+            cache.generation == snapshot.generation
+                && cache.search == query
+                && cache.allowed == allowed
+                && cache.filter == self.filter
+        }) {
+            if !keep_selection && self.select_first() {
+                self.status();
+            }
+            return;
+        }
+        let selected: Vec<_> = if keep_selection {
+            self.selected()
+                .into_iter()
+                .filter_map(|index| self.rows.get(index).map(|entry| entry.path.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.rows = index::results(&snapshot, &query, allowed, self.filter, 80);
+        self.row_details = self
+            .rows
+            .iter()
+            .map(|entry| {
+                wide(format!(
+                    "{}  ·  {}",
+                    entry.source,
+                    platform::timestamp(entry.modified)
+                ))
+            })
+            .collect();
+        self.row_cache = Some(RowCache {
+            generation: snapshot.generation,
+            search: query,
+            allowed: allowed.to_vec(),
+            filter: self.filter,
+        });
+        let list = self.ui.list;
+        unsafe {
+            SendMessageW(list, WM_SETREDRAW, 0, 0);
+            SendMessageW(list, LB_RESETCONTENT, 0, 0);
+            let mut count = 0;
+            for (i, row) in self.rows.iter().enumerate() {
+                SendMessageW(list, LB_ADDSTRING, 0, wide(&row.name).as_ptr() as isize);
+                if selected.contains(&row.path) {
+                    SendMessageW(list, LB_SETSEL, 1, i as isize);
+                    count += 1;
+                }
+            }
+            if count == 0 && !self.rows.is_empty() {
+                SendMessageW(list, LB_SETSEL, 1, 0);
+                SendMessageW(list, LB_SETCARETINDEX, 0, 0);
+            }
+            SendMessageW(list, WM_SETREDRAW, 1, 0);
+            InvalidateRect(list, null(), 1);
+        }
+        self.status();
+        self.request_previews();
+    }
+
+    fn select_first(&self) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        let list = self.ui.list;
+        unsafe {
+            if SendMessageW(list, LB_GETSELCOUNT, 0, 0) == 1
+                && SendMessageW(list, LB_GETSEL, 0, 0) == 1
+                && SendMessageW(list, LB_GETTOPINDEX, 0, 0) == 0
+            {
+                return false;
+            }
+            SendMessageW(list, WM_SETREDRAW, 0, 0);
+            SendMessageW(list, LB_SETSEL, 0, -1);
+            SendMessageW(list, LB_SETSEL, 1, 0);
+            SendMessageW(list, LB_SETCARETINDEX, 0, 0);
+            SendMessageW(list, LB_SETTOPINDEX, 0, 0);
+            SendMessageW(list, WM_SETREDRAW, 1, 0);
+            InvalidateRect(list, null(), 0);
+        }
+        true
+    }
+
+    fn filter(&mut self, next: Category) {
+        self.filter = next;
+        for button in self.ui.filters {
+            unsafe { InvalidateRect(button, null(), 0) };
+        }
+        self.refresh_rows(false);
+    }
 }
