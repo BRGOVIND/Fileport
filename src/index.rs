@@ -506,3 +506,37 @@ pub fn results(
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_queries_preserve_recency_and_dialog_filters_prioritize_matching_files() {
+        let entry = |name: &str, extension: &str| Entry {
+            path: PathBuf::from(name),
+            name: name.into(),
+            extension: extension.into(),
+            source: "Downloads".into(),
+            modified: SystemTime::UNIX_EPOCH,
+            search: name.into(),
+        };
+        let snapshot = Snapshot {
+            entries: vec![entry("invoice.pdf", "pdf"), entry("screen.png", "png")].into(),
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            results(&snapshot, "", &[], Category::All, 1)[0].name,
+            "invoice.pdf"
+        );
+        assert_eq!(
+            results(&snapshot, "", &["png".into()], Category::All, 1)[0].name,
+            "screen.png"
+        );
+        assert_eq!(
+            results(&snapshot, "invoice pdf", &[], Category::All, 1)[0].name,
+            "invoice.pdf"
+        );
+        assert_eq!(results(&snapshot, "", &[], Category::Images, 80).len(), 1);
+    }
+}
