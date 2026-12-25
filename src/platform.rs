@@ -530,3 +530,29 @@ pub fn timestamp(time: SystemTime) -> String {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_only_specific_filters() {
+        assert_eq!(extensions("Images (*.PNG;*.jpeg)"), ["png", "jpeg"]);
+        assert!(extensions("All Files (*.*)").is_empty());
+        assert!(extensions("Unrecognized").is_empty());
+    }
+
+    #[test]
+    fn formats_unicode_and_multiple_paths_without_losing_spaces() {
+        let value = dialog_value(&[
+            Path::new(r"C:\Docs\draft revised.pdf"),
+            Path::new(r"D:\Screenshots\部.png"),
+        ])
+        .unwrap();
+        assert_eq!(
+            OsString::from_wide(&value[..value.len() - 1]),
+            r#""C:\Docs\draft revised.pdf" "D:\Screenshots\部.png""#
+        );
+        assert!(dialog_value(&[Path::new("relative.png")]).is_none());
+    }
+}
