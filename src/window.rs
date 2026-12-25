@@ -304,3 +304,138 @@ impl Drop for Ui {
         }
     }
 }
+
+struct App {
+    window: HWND,
+    ui: Ui,
+    index: Index,
+    preview: Option<Preview>,
+    notice: Notice,
+    thumbnails: VecDeque<(Key, Option<Bitmap>)>,
+    rows: Vec<Entry>,
+    target: Option<Dialog>,
+    settings: Settings,
+    tray: bool,
+    hotkey: Option<(i32, Chord)>,
+    filter: Category,
+    row_cache: Option<RowCache>,
+    row_details: Vec<Vec<u16>>,
+    taskbar_created: u32,
+}
+
+#[derive(PartialEq)]
+struct RowCache {
+    generation: u64,
+    search: String,
+    allowed: Vec<String>,
+    filter: Category,
+}
+
+impl App {
+    fn show(&mut self, toggle: bool) {
+        if unsafe { IsWindowEnabled(self.window) } == 0 {
+            unsafe { SetForegroundWindow(GetLastActivePopup(self.window)) };
+            return;
+        }
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground == self.window && unsafe { IsWindowVisible(self.window) } != 0 {
+            if toggle {
+                unsafe { ShowWindow(self.window, SW_HIDE) };
+            }
+            return;
+        }
+        let was_dialog = self.target.is_some();
+        self.target = Dialog::detect(foreground);
+        if self.row_cache.is_none() || was_dialog != self.target.is_some() {
+            let (description, button) = if self.target.is_some() {
+                ("Pick recent files for this dialog.", "Attach files")
+            } else {
+                ("Choose a recent file to copy.", "Copy file")
+            };
+            header_hint(self.window, description);
+            set_text(self.ui.use_file, button);
+        }
+        if !platform::window_text(self.ui.search).is_empty() {
+            set_text(self.ui.search, "");
+        }
+        self.place(foreground);
+        self.refresh_rows(false);
+        unsafe {
+            ShowWindow(self.window, SW_SHOW);
+            // A first show can inherit SW_HIDE from the launcher. An explicit
+            // picker request should still open a window in a tray-only session.
+            if IsWindowVisible(self.window) == 0 {
+                ShowWindow(self.window, SW_SHOW);
+            }
+            SetForegroundWindow(self.window);
+            SetFocus(self.ui.search);
+            RedrawWindow(
+                self.window,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN,
+            );
+        }
+        self.request_previews();
+    }
+
+    fn place(&mut self, foreground: HWND) {
+        unsafe {
+            let mut cursor = POINT::default();
+            GetCursorPos(&mut cursor);
+            let monitor = if foreground.is_null() {
+                MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST)
+            };
+            let mut bounds = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..zeroed()
+            };
+            if GetMonitorInfoW(monitor, &mut bounds) == 0 {
+                return;
+            }
+            let work = bounds.rcWork;
+            let dpi = if foreground.is_null() {
+                GetDpiForWindow(self.window)
+            } else {
+                GetDpiForWindow(foreground)
+            };
+            if dpi != 0 && dpi != self.ui.dpi {
+                self.ui.scale(dpi)
+            }
+            let width = self.ui.px(646).min(work.right - work.left);
+            let height = self.ui.px(621).min(work.bottom - work.top);
+            let mut center = work;
+            if let Some(target) = &self.target {
+                let mut target_rect = RECT::default();
+                if GetWindowRect(target.window, &mut target_rect) != 0 {
+                    center = target_rect
+                }
+            }
+            let x = ((center.left + center.right - width) / 2).clamp(work.left, work.right - width);
+            let y =
+                ((center.top + center.bottom - height) / 2).clamp(work.top, work.bottom - height);
+            let mut current = RECT::default();
+            if GetWindowRect(self.window, &mut current) == 0
+                || (
+                    current.left,
+                    current.top,
+                    current.right - current.left,
+                    current.bottom - current.top,
+                ) != (x, y, width, height)
+            {
+                SetWindowPos(
+                    self.window,
+                    null_mut(),
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+        }
+        self.ui.layout(self.window);
+    }
+}
