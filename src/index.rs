@@ -110,3 +110,105 @@ pub struct Snapshot {
     pub watching: usize,
     pub generation: u64,
 }
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Category {
+    #[default]
+    All,
+    Images,
+    Pdfs,
+    Video,
+    Documents,
+    Audio,
+    Archives,
+}
+
+impl Category {
+    pub const VALUES: [Self; 7] = [
+        Self::All,
+        Self::Images,
+        Self::Pdfs,
+        Self::Video,
+        Self::Documents,
+        Self::Audio,
+        Self::Archives,
+    ];
+    pub const LABELS: [&'static str; 7] = [
+        "All files",
+        "Images",
+        "PDFs",
+        "Video",
+        "Docs",
+        "Audio",
+        "Archives",
+    ];
+
+    pub fn next(self) -> Self {
+        Self::VALUES[(self as usize + 1) % Self::VALUES.len()]
+    }
+
+    fn matches(self, file: &Entry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Images => file.is_image() || file.extension == "svg",
+            Self::Pdfs => file.extension == "pdf",
+            Self::Video => matches!(
+                file.extension.as_str(),
+                "mp4"
+                    | "mov"
+                    | "webm"
+                    | "mkv"
+                    | "avi"
+                    | "m4v"
+                    | "wmv"
+                    | "mpeg"
+                    | "mpg"
+                    | "mts"
+                    | "m2ts"
+                    | "3gp"
+                    | "ogv"
+            ),
+            Self::Documents => matches!(
+                file.extension.as_str(),
+                "pdf"
+                    | "doc"
+                    | "docx"
+                    | "odt"
+                    | "rtf"
+                    | "txt"
+                    | "md"
+                    | "csv"
+                    | "tsv"
+                    | "xls"
+                    | "xlsx"
+                    | "ods"
+                    | "ppt"
+                    | "pptx"
+                    | "odp"
+                    | "pages"
+                    | "numbers"
+                    | "key"
+                    | "epub"
+            ),
+            Self::Audio => matches!(
+                file.extension.as_str(),
+                "mp3"
+                    | "wav"
+                    | "m4a"
+                    | "aac"
+                    | "ogg"
+                    | "oga"
+                    | "opus"
+                    | "flac"
+                    | "aiff"
+                    | "aif"
+                    | "wma"
+                    | "alac"
+            ),
+            Self::Archives => matches!(
+                file.extension.as_str(),
+                "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "cab"
+            ),
+        }
+    }
+}
