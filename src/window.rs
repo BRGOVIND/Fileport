@@ -692,4 +692,118 @@ impl App {
             set_text(self.ui.status, "Could not open this file's folder.");
         }
     }
+
+    fn request_previews(&mut self) {
+        if unsafe { IsWindowVisible(self.window) } == 0 {
+            if let Some(preview) = &self.preview {
+                preview.request(Vec::new());
+            }
+            return;
+        }
+        let top = unsafe { SendMessageW(self.ui.list, LB_GETTOPINDEX, 0, 0) }.max(0) as usize;
+        let new: Vec<_> = self
+            .rows
+            .iter()
+            .skip(top)
+            .take(10)
+            .filter(|file| file.is_image())
+            .map(preview_key)
+            .filter(|key| !self.thumbnails.iter().any(|(cached, _)| cached == key))
+            .collect();
+        if self.preview.is_none() && !new.is_empty() {
+            let target = self.window as usize;
+            self.preview = Preview::start(move || unsafe {
+                PostMessageW(target as HWND, PREVIEW_READY, 0, 0);
+            })
+            .ok();
+        }
+        if let Some(preview) = &self.preview {
+            preview.request(new);
+        }
+    }
+
+    fn add_previews(&mut self) {
+        let Some(preview) = &self.preview else { return };
+        for result in preview.completed.try_iter() {
+            self.thumbnails.retain(|(key, _)| *key != result.key);
+            self.thumbnails.push_back((result.key, result.bitmap));
+            if self.thumbnails.len() > 18 {
+                self.thumbnails.pop_front();
+            }
+        }
+        unsafe { InvalidateRect(self.ui.list, null(), 0) };
+    }
+
+    fn draw_row(&self, item: &DRAWITEMSTRUCT) {
+        let Some(entry) = self.rows.get(item.itemID as usize) else {
+            return;
+        };
+        let dc = item.hDC;
+        let rect = item.rcItem;
+        let px = |value| self.ui.px(value);
+        let left = rect.left + px(9);
+        let top = rect.top + px(7);
+        let side = px(36);
+        let selected = item.itemState & ODS_SELECTED != 0;
+        fill(dc, rect, if selected { EDGE } else { SURFACE });
+        let image = self
+            .thumbnails
+            .iter()
+            .find(|(key, _)| key.path == entry.path && key.modified == entry.modified)
+            .and_then(|(_, image)| image.as_ref());
+        if let Some(image) = image {
+            image.draw(dc, left, top, side);
+        } else {
+            let tag: String = entry
+                .extension
+                .chars()
+                .take(4)
+                .flat_map(char::to_uppercase)
+                .collect();
+            let badge = if tag.is_empty() { "FILE" } else { &tag };
+            text(
+                dc,
+                badge,
+                RECT {
+                    left,
+                    top,
+                    right: left + side,
+                    bottom: top + side,
+                },
+                self.ui.font,
+                ACCENT,
+                DT_CENTER | DT_VCENTER,
+            );
+        }
+        let start = left + side + px(12);
+        text(
+            dc,
+            &entry.name,
+            RECT {
+                left: start,
+                top: rect.top + px(3),
+                right: rect.right - px(10),
+                bottom: rect.top + px(26),
+            },
+            self.ui.strong,
+            MIST,
+            DT_VCENTER,
+        );
+        text_wide(
+            dc,
+            &self.row_details[item.itemID as usize],
+            RECT {
+                left: start,
+                top: rect.top + px(25),
+                right: rect.right - px(10),
+                bottom: rect.top + px(46),
+            },
+            self.ui.font,
+            MUTED,
+            DT_VCENTER,
+        );
+        if item.itemState & ODS_FOCUS != 0 {
+            unsafe { DrawFocusRect(dc, &rect) };
+        }
+    }
 }
