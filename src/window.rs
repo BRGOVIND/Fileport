@@ -1103,3 +1103,304 @@ fn dpi_and_size(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
         app.ui.layout(hwnd);
     });
 }
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        QUIT => {
+            unsafe { DestroyWindow(hwnd) };
+            0
+        }
+        WM_HOTKEY | SHOW => {
+            with_app(|app| {
+                if message == SHOW || app.hotkey.is_some_and(|(id, _)| id as usize == wparam) {
+                    app.show(message == WM_HOTKEY);
+                }
+            });
+            0
+        }
+        WM_CLOSE => {
+            if with_app(|app| app.tray).unwrap_or(false) {
+                with_app(|app| {
+                    if let Some(preview) = &app.preview {
+                        preview.request(Vec::new())
+                    }
+                });
+                unsafe { ShowWindow(hwnd, SW_HIDE) };
+            } else {
+                unsafe { DestroyWindow(hwnd) };
+            }
+            0
+        }
+        WM_DESTROY => {
+            with_app(|app| {
+                if app.tray {
+                    app.tray_icon(NIM_DELETE)
+                }
+            });
+            unsafe {
+                UnregisterHotKey(hwnd, HOTKEY);
+                UnregisterHotKey(hwnd, HOTKEY + 1);
+                PostQuitMessage(0);
+            }
+            0
+        }
+        WM_COMMAND => {
+            let id = wparam as u16 as i32;
+            let code = (wparam >> 16) as u16;
+            match (id, code as u32) {
+                (SEARCH, EN_CHANGE) => unsafe {
+                    PostMessageW(hwnd, SEARCH_CHANGED, 0, 0);
+                },
+                (LIST, LBN_SELCHANGE) => unsafe {
+                    PostMessageW(hwnd, LIST_CHANGED, 0, 0);
+                },
+                (LIST, LBN_DBLCLK) => unsafe {
+                    PostMessageW(hwnd, ACT, USE_FILE as usize, 0);
+                },
+                (
+                    USE_FILE
+                    | COPY_PATH
+                    | OPEN_FOLDER
+                    | FOLDERS
+                    | SETTINGS
+                    | FILTER_FIRST..=FILTER_LAST,
+                    _,
+                ) => unsafe {
+                    PostMessageW(hwnd, ACT, id as usize, 0);
+                },
+                _ => {}
+            }
+            0
+        }
+        SEARCH_CHANGED => {
+            with_app(|app| app.refresh_rows(true));
+            0
+        }
+        LIST_CHANGED => {
+            with_app(|app| {
+                app.status();
+                app.request_previews();
+            });
+            0
+        }
+        INDEX_READY => {
+            if unsafe { IsWindowVisible(hwnd) } != 0 {
+                with_app(|app| app.refresh_rows(true));
+            }
+            0
+        }
+        PREVIEW_READY => {
+            with_app(|app| app.add_previews());
+            0
+        }
+        WM_SIZE | WM_DPICHANGED => {
+            dpi_and_size(hwnd, message, wparam, lparam);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = unsafe { BeginPaint(hwnd, &mut paint) };
+            paint_picker(hwnd, dc);
+            unsafe { EndPaint(hwnd, &paint) };
+            0
+        }
+        WM_PRINTCLIENT => {
+            paint_picker(hwnd, wparam as HDC);
+            0
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let dc = wparam as HDC;
+            let input = message != WM_CTLCOLORSTATIC;
+            let background = if input { SURFACE } else { MIDNIGHT };
+            brand::control_text(dc, if input { MIST } else { MUTED }, background);
+            if let Some(paint) = PAINT.get() {
+                if input {
+                    paint.surface as isize
+                } else {
+                    paint.background as isize
+                }
+            } else {
+                unsafe {
+                    SetDCBrushColor(dc, background);
+                    GetStockObject(DC_BRUSH) as isize
+                }
+            }
+        }
+        WM_DRAWITEM if wparam == LIST as usize => {
+            with_app(|app| app.draw_row(unsafe { &*(lparam as *const DRAWITEMSTRUCT) }));
+            1
+        }
+        WM_DRAWITEM => {
+            with_app(|app| {
+                let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+                let id = item.CtlID as i32;
+                let selected = id == FILTER_FIRST + app.filter as i32;
+                let label = platform::window_text(item.hwndItem);
+                if id == USE_FILE {
+                    settings_window::draw_button(item, &label, app.ui.font, true, false);
+                } else {
+                    draw_quiet_button(item, &label, selected, &app.ui);
+                }
+            });
+            1
+        }
+        TRAY => {
+            match lparam as u32 {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => unsafe {
+                    PostMessageW(hwnd, SHOW, 0, 0);
+                },
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    if let Some(action) = with_app(|app| app.menu(true)) {
+                        unsafe {
+                            PostMessageW(hwnd, ACT, action as usize, 0);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+        ACT => {
+            action(hwnd, wparam as u16);
+            0
+        }
+        other => {
+            if with_app(|app| {
+                app.taskbar_created != 0 && app.taskbar_created == other && {
+                    app.tray_icon(NIM_ADD);
+                    true
+                }
+            })
+            .unwrap_or(false)
+            {
+                0
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
+        }
+    }
+}
+
+fn action(hwnd: HWND, action: u16) {
+    match action {
+        value if value == MENU_SETTINGS || i32::from(value) == SETTINGS => {
+            if let Some(keys) = with_app(|app| app.settings.keys) {
+                settings_window::edit(hwnd, keys, |keys| {
+                    with_app(|app| app.save_keys(keys))
+                        .unwrap_or_else(|| Err("The picker is busy. Try saving again.".into()))
+                });
+            }
+        }
+        MENU_SHOW => {
+            with_app(|app| app.show(false));
+        }
+        MENU_EXIT => {
+            unsafe { DestroyWindow(hwnd) };
+        }
+        MENU_ADD => {
+            if let Some(path) = platform::choose_folder(hwnd) {
+                with_app(|app| {
+                    if !app.settings.roots.contains(&path) {
+                        let mut roots = app.settings.roots.clone();
+                        roots.push(path);
+                        app.apply_folders(roots);
+                    }
+                });
+            }
+        }
+        MENU_DEFAULTS => {
+            with_app(|app| app.apply_folders(platform::default_roots()));
+        }
+        MENU_REFRESH => {
+            with_app(|app| app.index.refresh());
+        }
+        MENU_REMOVE..=231 => {
+            with_app(|app| {
+                let index = (action - MENU_REMOVE) as usize;
+                if index < app.settings.roots.len() {
+                    let mut roots = app.settings.roots.clone();
+                    roots.remove(index);
+                    app.apply_folders(roots);
+                }
+            });
+        }
+        value if value == FOLDERS as u16 => {
+            if let Some(next) = with_app(|app| app.menu(false)) {
+                unsafe { PostMessageW(hwnd, ACT, next as usize, 0) };
+            }
+        }
+        value if (FILTER_FIRST..=FILTER_LAST).contains(&i32::from(value)) => {
+            let next = Category::VALUES[(i32::from(value) - FILTER_FIRST) as usize];
+            with_app(|app| app.filter(next));
+        }
+        value if i32::from(value) == OPEN_FOLDER => {
+            with_app(|app| app.reveal_folder());
+        }
+        value if matches!(i32::from(value), USE_FILE | COPY_PATH | COPY_FILE) => {
+            with_app(|app| app.pick(value));
+        }
+        _ => {}
+    }
+}
+
+fn handle_keys(hwnd: HWND, message: &MSG) -> bool {
+    if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+        || (message.hwnd != hwnd && unsafe { IsChild(hwnd, message.hwnd) } == 0)
+    {
+        return false;
+    }
+    let key = message.wParam as u16;
+    let chord = Chord::pressed(key);
+    with_app(|app| {
+        let focus = unsafe { GetFocus() };
+        let keys = app.settings.keys;
+        if chord == keys.close {
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+            return true;
+        }
+        if chord == keys.search {
+            unsafe {
+                SetFocus(app.ui.search);
+                SendMessageW(app.ui.search, EM_SETSEL, 0, -1);
+            }
+            return true;
+        }
+        if chord == keys.copy_paths
+            && (focus != app.ui.search || chord != Keymap::default().copy_paths)
+        {
+            app.pick(COPY_PATH as u16);
+            return true;
+        }
+        if chord == keys.copy_files {
+            app.pick(COPY_FILE as u16);
+            return true;
+        }
+        if chord == keys.filter {
+            app.filter(app.filter.next());
+            return true;
+        }
+        if chord == keys.choose
+            && (key != VK_RETURN || focus == app.ui.list || focus == app.ui.search)
+        {
+            unsafe { PostMessageW(hwnd, ACT, USE_FILE as usize, 0) };
+            return true;
+        }
+        if focus == app.ui.search && (key == VK_DOWN || key == VK_UP) && !app.rows.is_empty() {
+            unsafe { SetFocus(app.ui.list) };
+            return true;
+        }
+        if focus == app.ui.list
+            && matches!(key, VK_DOWN | VK_UP | VK_NEXT | VK_PRIOR | VK_END | VK_HOME)
+        {
+            unsafe { PostMessageW(hwnd, LIST_CHANGED, 0, 0) };
+        }
+        false
+    })
+    .unwrap_or(false)
+}
